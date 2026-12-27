@@ -1,0 +1,27 @@
+{
+  "name": "memory",
+  "type": "self_hosted",
+  "destinations": [{ "type": "public", "uri": "memory.example.com" }],
+  "session_duration": "24h",
+  "app_launcher_visible": false,
+  "policies": [
+    {
+      "name": "Owner only",
+      "decision": "allow",
+      "include": [{ "email": { "email": "you@example.com" } }]
+    }
+  ],
+  "oauth_configuration": {
+    "enabled": true,
+    "dynamic_client_registration": {
+      "enabled": true,
+      "allow_any_on_localhost": true,
+      "allow_any_on_loopback": true,
+      "allowed_uris": [
+        "https://claude.ai/api/mcp/auth_callback",
+        "https://claude.com/api/mcp/auth_callback"
+      ]
+    },
+    "grant": { "access_token_lifetime": "15m", "session_duration": "336h" }
+  }
+}

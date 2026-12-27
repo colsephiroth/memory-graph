@@ -1,0 +1,216 @@
+# An example: the memory server and its own Cloudflare tunnel. Fill in every
+# REPLACE first (see README.md here), and keep the filled-in copy private.
+#
+# Nothing listens on your network: the only way in is the tunnel, Cloudflare
+# Access sits in front of it, and the server checks Access's token again.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: memory
+---
+# Not secret, but personal.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: access
+  namespace: memory
+stringData:
+  ACCESS_TEAM: REPLACE-team-name # the NAME in NAME.cloudflareaccess.com
+  ACCESS_AUDIENCE: REPLACE-audience-tag
+  ACCESS_OWNER: REPLACE-email
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tunnel
+  namespace: memory
+stringData:
+  TUNNEL_TOKEN: REPLACE-tunnel-token
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: memories
+  namespace: memory
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: memory
+  namespace: memory
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: memory
+  template:
+    metadata:
+      labels:
+        app: memory
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: memory
+          image: REPLACE-registry/memory-graph:0.2.0
+          envFrom:
+            - secretRef:
+                name: access
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: memories
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 30
+            failureThreshold: 5
+      volumes:
+        - name: memories
+          persistentVolumeClaim:
+            claimName: memories
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: memory
+  namespace: memory
+spec:
+  selector:
+    app: memory
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: memory
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cloudflared
+  template:
+    metadata:
+      labels:
+        app: cloudflared
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.12.2
+          args: [tunnel, --no-autoupdate, --metrics, "0.0.0.0:2000", run]
+          envFrom:
+            - secretRef:
+                name: tunnel
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 2000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+# Only the tunnel may reach the server. The kubelet's checks still can. Some
+# networks, such as plain Flannel, ignore these rules.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: only-the-tunnel
+  namespace: memory
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: cloudflared
+      ports:
+        - port: 8080
+---
+# A copy a day, kept for 30 days on the same volume. If the volume is lost they
+# go with it, so also copy them somewhere else. The job mounts the server's
+# volume, so with ReadWriteOnce it has to run on the same node.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backup
+  namespace: memory
+spec:
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: REPLACE-registry/memory-graph:0.2.0
+              args: [backup-daily, /data/backups, --keep, "30"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: memories
+                  mountPath: /data
+          volumes:
+            - name: memories
+              persistentVolumeClaim:
+                claimName: memories

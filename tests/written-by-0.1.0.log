@@ -1,0 +1,9 @@
+46ab5049 {"format":1,"created":1798396161203,"generation":1,"next_id":1}
+119b0c9d [{"at":1798396161206,"do":"save","id":1,"summary":"The kiln fires at 1,240 degrees","body":"Cone 6.","source":"a test","date":"2026-01-01","keywords":["oven"]}]
+558013d6 [{"at":1798396161210,"do":"save","id":2,"summary":"The blue glaze needs slow firing","body":"60 an hour.","source":"a test","date":"2026-01-02","pinned":true}]
+e4e5b62f [{"at":1798396161214,"do":"link","from":2,"to":1,"relation":"depends on"}]
+97b3cc5b [{"at":1798396161217,"do":"open","id":2,"session":"a"}]
+944115eb [{"at":1798396161221,"do":"open","id":1,"session":"a"},{"at":1798396161221,"do":"follow","from":2,"to":1,"session":"a"}]
+7acd81eb [{"at":1798396161225,"do":"correct","id":1,"reason":"The gauge was wrong","summary":"The kiln fires at 1,220 degrees"}]
+00c41a6e [{"at":1798396161228,"do":"save","id":3,"summary":"Clay comes from the river","body":"The north bank.","source":"a test","date":"2026-01-03"}]
+e17a0108 [{"at":1798396161232,"do":"open","id":3,"session":"a"},{"at":1798396161232,"do":"link","from":1,"to":3,"relation":"opened with","session":"a"},{"at":1798396161232,"do":"link","from":2,"to":3,"relation":"opened with","session":"a"}]
