@@ -8,7 +8,7 @@ use crate::project::{Added, Project};
 use crate::search::{Index, Match};
 use crate::strength::Policy;
 use crate::time::{Clock, HOUR, Millis, SystemClock, date, is_date};
-use crate::{Error, Model, Result};
+use crate::{Error, Model, Result, Table, query};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -299,6 +299,19 @@ impl Store {
             }
             s.with_linked(&matches, limit)
         })
+    }
+
+    /// Answers a question in a small part of Cypher. Nothing it finds gets
+    /// stronger, just as with a scan.
+    pub fn query(&mut self, text: &str) -> Result<Table> {
+        self.read(|s| {
+            let tiers = s.tiers();
+            let memories = s.graph.memories.values();
+            let memories = memories.map(|m| (m, tiers[&m.id], s.strength(&m.uses)));
+            let links = s.graph.links.values();
+            let links = links.map(|l| (l, s.strength(&l.uses)));
+            query::run(text, memories.collect(), links.collect(), s.clock.now())
+        })?
     }
 
     /// Warm memories that a prompt calls to mind. Hot ones are in the session

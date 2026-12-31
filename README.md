@@ -17,6 +17,8 @@ There are two ways to read:
 - **Scan** returns one-line summaries and changes nothing.
 - **Open** returns the full memory and strengthens it, along with its connections to what was opened just before it.
 
+For what neither can do, such as following links several steps, Claude can also [query](#queries) the graph. That changes nothing either.
+
 **Strength.** A use counts in full for its first day. After that it counts as 1 divided by its age in days, so a use from 10 days ago adds 0.1. Strength is the sum over the save and every open. Opening the same memory twice in one session counts once. If no session is given, opens less than four hours apart count once.
 
 **Connections** strengthen and fade in the same way. Opening a memory strengthens its connection to each of the last three others opened in the same session within the past hour. If two memories have no link yet, they get a plain one that reads "opened with". The limits keep a long session from connecting everything to everything.
@@ -134,7 +136,24 @@ When you open, save, correct, review or link in memory-graph:
 
 To use your own web server instead, see the steps in [deploy/README.md](deploy/README.md).
 
-Claude gets eight tools: `start`, `scan`, `open`, `save`, `link`, `correct`, `review` and `who`. `start` is for apps without hooks, which also need the instruction in [deploy/instruction.md](deploy/instruction.md).
+Claude gets nine tools: `start`, `scan`, `query`, `open`, `save`, `link`, `correct`, `review` and `who`. `start` is for apps without hooks, which also need the instruction in [deploy/instruction.md](deploy/instruction.md).
+
+## Queries
+
+A scan answers "what do I know about vents". A query answers questions about the graph as a whole, such as "what depends on this, two links out" or "which strong memories has nobody reviewed". You ask in plain words, and Claude writes the query in a small part of [Cypher](https://opencypher.org), a language for graphs that it already knows:
+
+```cypher
+MATCH (m)-[:DEPENDS_ON*1..2]->(a {id: 'm42'})
+WHERE m.reviewed IS NULL
+RETURN m, m.strength ORDER BY m.strength DESC
+```
+
+- **It only reads.** Nothing gets stronger, and a query doesn't return the body of a memory, so opening one is still the sign that it was useful.
+- **It covers** `MATCH`, `WHERE`, `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP` and `LIMIT`, paths of up to 6 links, `EXISTS`, totals such as `count`, and dates. What it doesn't know gets an answer that says what to write instead.
+- **A relation is a link's type.** "depends on" is written `DEPENDS_ON`. Links that only come from being opened together are left out, unless they are named with `OPENED_WITH`.
+- **It has limits.** A query that would take too long is stopped and told how to be narrower. 25 rows are shown unless it says otherwise, and 200 at most.
+
+It works the same in a personal graph and in a project's, one at a time. By hand, that is `memory-graph query "MATCH (m) WHERE m.reviewed IS NULL RETURN m"`.
 
 ## A graph for each project
 
@@ -260,6 +279,7 @@ By the automatic tests, on Linux:
 - **Sudden stops:** a write cut off at every byte, the server killed 20 times while it saves, and 8 processes writing at once.
 - **Restoring a backup** into an empty folder.
 - **Project graphs,** in real git repositories: both branches saving, correcting, opening, forgetting and tidying, merged both ways round, and also rebased and cherry-picked. A clone has the same strengths, and 8 processes can write at once.
+- **Queries:** 41 that Claude is likely to write and 29 mistakes, along with limits on work, size and nesting.
 - **Labels:** they change no strength, tier or search result, and a file written by version 0.1.0 still opens.
 - **The web server's sign-in check,** with 17 kinds of wrong sign-in, such as expired, forged, and signed in as somebody else.
 
@@ -271,6 +291,7 @@ Not tested:
 
 - **The hooks in daily use.** Claude Code connects to the program, but the settings above haven't been tried in a signed-in session.
 - **Project graphs in daily use.** Nobody has worked with one yet. GitHub's own merge button, git worktrees made by Claude Code, and whether Claude puts each fact in the right graph are untried.
+- **Queries as Claude writes them.** The ones in the tests were made up for the tests.
 - **Whether every Claude labels its work** without being reminded.
 - **Search by meaning** with the real model. How well it finds things is unknown.
 - **Restoring a backup** on a running web server.

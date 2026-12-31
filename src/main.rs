@@ -39,6 +39,11 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
+    /// Ask about the graph in a small part of Cypher; changes nothing
+    Query {
+        /// Such as "MATCH (m) WHERE m.reviewed IS NULL RETURN m"
+        query: String,
+    },
     /// Read a memory in full and strengthen it
     Open {
         id: Id,
@@ -277,6 +282,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Scan { words, limit } => {
             print!("{}", render::scan(&store.scan(&words.join(" "), limit)?))
         }
+        Command::Query { query } => print!("{}", render::table(&store.query(&query)?)),
         Command::Open {
             id,
             session,

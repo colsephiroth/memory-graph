@@ -717,7 +717,7 @@ fn the_two_kinds_of_graph_are_kept_apart() {
         Server::without_store(),
     ];
     let mut seen = BTreeSet::new();
-    for (server, tools) in servers.iter_mut().zip([8, 8, 0]) {
+    for (server, tools) in servers.iter_mut().zip([9, 9, 0]) {
         let found = ask(server, "server/discover");
         assert_eq!(found["capabilities"]["tools"].is_object(), tools > 0);
         seen.insert(found["instructions"].as_str().unwrap().to_owned());

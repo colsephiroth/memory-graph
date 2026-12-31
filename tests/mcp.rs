@@ -123,8 +123,8 @@ fn modern_clients() {
         .filter(|t| t["annotations"]["readOnlyHint"] == true)
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools.len(), 8);
-    assert_eq!(read_only, ["start", "scan", "who"]);
+    assert_eq!(tools.len(), 9);
+    assert_eq!(read_only, ["start", "scan", "query", "who"]);
 
     let code =
         |s: &mut Server, request: Value| s.handle(&request).unwrap()["error"]["code"].clone();

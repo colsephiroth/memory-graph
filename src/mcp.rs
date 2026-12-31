@@ -65,6 +65,24 @@ Using this memory changes the files in .memory-graph. Include them when you comm
 only for them. If git reports a conflict in them, both sides are wanted: run `memory-graph --project \
 tidy`, then add them.";
 
+/// What a model that knows Cypher can't guess.
+const QUERY: &str = "\
+Ask about the graph as a whole in Cypher, for what a scan can't do: follow links several steps, \
+filter, sort and count. Changes nothing and strengthens nothing, so still open what you rely on.
+Clauses: MATCH, WHERE, RETURN, DISTINCT, ORDER BY, SKIP, LIMIT. Paths up to 6 links, as in \
+-[:DEPENDS_ON*1..3]->. EXISTS and NOT (m)-->() work. count and collect group by the other columns.
+Every node is a memory: id, summary, body (only in WHERE), source, keywords (a list), tier ('hot', \
+'warm', 'cold'), strength, opens, pinned, unsettled, by, model, and the dates learned, saved, \
+corrected, reviewed and opened, the last three null if it never was.
+A link's type is its relation: \"depends on\" is DEPENDS_ON. A link has relation, strength, uses, made \
+and by. Links that only come from being opened together are left out unless named: [:OPENED_WITH].
+Examples:
+MATCH (m)-[:DEPENDS_ON*1..2]->(a {id: 'm42'}) RETURN DISTINCT m
+MATCH (m) WHERE m.reviewed IS NULL AND m.learned < date() - duration({days: 30}) RETURN m, \
+m.strength ORDER BY m.strength DESC LIMIT 10
+MATCH (m) WHERE NOT (m)--() RETURN m
+MATCH p = (a {id: 'm3'})-[*1..4]-(b {id: 'm42'}) RETURN p ORDER BY length(p) LIMIT 1";
+
 /// Answers requests from one store.
 pub struct Server {
     /// None where there is no graph to use. Then there are no tools either.
@@ -287,6 +305,7 @@ impl Server {
         Some(match name {
             "start" => read(arguments).and_then(|a| start(store, a)),
             "scan" => read(arguments).and_then(|a| scan(store, a)),
+            "query" => read(arguments).and_then(|a| query(store, a)),
             "who" => read(arguments).and_then(|a| who(store, a)),
             "open" => read(arguments).and_then(|a| open(store, a, label)),
             "save" => read(arguments).and_then(|a| save(store, a, label)),
@@ -305,6 +324,10 @@ fn start(store: &mut Store, _: Nothing) -> crate::Result<String> {
 fn scan(store: &mut Store, a: ScanArguments) -> crate::Result<String> {
     let limit = a.limit.unwrap_or(SCAN_DEFAULT).clamp(1, SCAN_MOST);
     Ok(render::scan(&store.scan(&a.query, limit)?))
+}
+
+fn query(store: &mut Store, a: QueryArguments) -> crate::Result<String> {
+    Ok(render::table(&store.query(&a.query)?))
 }
 
 fn who(store: &mut Store, _: Nothing) -> crate::Result<String> {
@@ -428,6 +451,12 @@ struct ScanArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct QueryArguments {
+    query: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OpenArguments {
     id: String,
     session: Option<String>,
@@ -534,6 +563,15 @@ fn tools(is_project: bool) -> Value {
                 "query": text("Words to look for"),
                 "limit": {"type": "integer", "minimum": 1, "maximum": SCAN_MOST,
                     "description": "How many to return; 10 if not given"},
+            }),
+        ),
+        tool(
+            "query",
+            QUERY,
+            true,
+            &["query"],
+            json!({
+                "query": text("One query, from MATCH to RETURN"),
             }),
         ),
         tool(

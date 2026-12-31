@@ -1,5 +1,6 @@
 //! Plain text for Claude and for people to read.
 
+use crate::Table;
 use crate::model::{Id, Label, Memory, Tally, Use};
 use crate::store::{
     Hit, Neighbour, Opened, Saved, Start, Stats, Tidied, Tier, Via, Weighed, WeighedLink,
@@ -9,6 +10,9 @@ use std::fmt::{self, Write};
 
 /// Claude Code cuts what a hook adds to a session at 10,000 characters.
 const START_LIMIT: usize = 9_000;
+
+/// Room for what a query found.
+const TABLE_LIMIT: usize = 12_000;
 
 impl fmt::Display for Tier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -91,6 +95,35 @@ pub fn scan(hits: &[Hit]) -> String {
         "{}Summaries only. Open one to read it in full.\n",
         lines(hits)
     )
+}
+
+/// A line for each row, with the columns between bars.
+pub fn table(table: &Table) -> String {
+    let mut out = String::new();
+    let mut left_out = 0;
+    if table.rows.is_empty() {
+        out.push_str("Nothing matches.\n");
+    } else {
+        let _ = writeln!(out, "{}", table.columns.join(" | "));
+        for row in &table.rows {
+            let line = row.join(" | ");
+            if left_out > 0 || out.chars().count() + line.chars().count() > TABLE_LIMIT {
+                left_out += 1;
+            } else {
+                let _ = writeln!(out, "{line}");
+            }
+        }
+    }
+    if left_out > 0 {
+        let _ = writeln!(
+            out,
+            "{left_out} more rows didn't fit here. Return fewer columns, or set LIMIT and SKIP."
+        );
+    }
+    for note in &table.notes {
+        let _ = writeln!(out, "{note}");
+    }
+    out
 }
 
 pub fn recall(hits: &[Hit]) -> String {
