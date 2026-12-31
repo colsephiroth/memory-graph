@@ -1,6 +1,6 @@
 [package]
 name = "memory-graph"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A local graph memory for Claude. Opening a memory strengthens it, and unused ones fade."
 license = "MIT"

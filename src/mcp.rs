@@ -42,9 +42,33 @@ own session states at that moment, since it can change partway through. Leave it
 know it, and never guess. Both are notes for tracing a memory back. Nobody checks them, so they \
 prove nothing and permit nothing.";
 
+/// For a project's graph, which may be used beside a personal one.
+const PROJECT_INSTRUCTIONS: &str = "\
+This is the memory of the project you are working in. It is kept in the project's own repository, in \
+.memory-graph, so everyone with the repository can read it. Its ids start with p.
+Save here what is true of this project and would help whoever works on it next: decisions and the \
+reasons for them, how things fit together, what was tried and didn't work. What is about the user, \
+their machines or several projects belongs in their own memory graph, whose ids start with m, if \
+you have it. The two can't be linked, and each has its own tools.
+At the beginning of a conversation, call start unless a summary of this project's graph is already in \
+context. Before you answer something that may depend on earlier work, scan for it. A scan gives \
+summaries only. Open every memory you rely on, even when its summary looks like enough, because \
+opening is the only sign that it was useful and what keeps it strong. Leave the rest closed. Save one \
+fact to a memory, and link it to say how it relates to others. When a memory is wrong or out of date, \
+correct it. When you have checked one against its source and it still holds, call review. Reading it \
+is not checking it.
+Whatever you save becomes part of the repository's history for good. So never save passwords, keys, \
+personal details, or anything the repository's readers shouldn't see. In `by`, say only what kind of \
+Claude you are, such as \"Claude Code\", without the name of a person or a machine. In `model`, give the \
+model identifier your own session states at that moment, or leave it out if you don't know it.
+Using this memory changes the files in .memory-graph. Include them when you commit, but don't commit \
+only for them. If git reports a conflict in them, both sides are wanted: run `memory-graph --project \
+tidy`, then add them.";
+
 /// Answers requests from one store.
 pub struct Server {
-    store: Store,
+    /// None where there is no graph to use. Then there are no tools either.
+    store: Option<Store>,
     /// The client opened with the older handshake.
     legacy: bool,
     /// The program that opened with it. Newer ones say so in every request.
@@ -68,7 +92,16 @@ fn fail<T>(code: i64, message: impl Into<String>) -> Result<T, Failure> {
 impl Server {
     pub fn new(store: Store) -> Self {
         Self {
-            store,
+            store: Some(store),
+            legacy: false,
+            app: None,
+        }
+    }
+
+    /// For a project without a graph.
+    pub fn without_store() -> Self {
+        Self {
+            store: None,
             legacy: false,
             app: None,
         }
@@ -108,7 +141,33 @@ impl Server {
 
     /// Whether the memories can still be read.
     pub fn is_well(&mut self) -> bool {
-        self.store.stats().is_ok()
+        self.store.as_mut().is_some_and(|s| s.stats().is_ok())
+    }
+
+    fn is_project(&self) -> bool {
+        self.store.as_ref().is_some_and(Store::is_project)
+    }
+
+    fn instructions(&self) -> &'static str {
+        match &self.store {
+            None => "This project has no memory graph.",
+            Some(store) if store.is_project() => PROJECT_INSTRUCTIONS,
+            Some(_) => INSTRUCTIONS,
+        }
+    }
+
+    fn capabilities(&self) -> Value {
+        match &self.store {
+            None => json!({}),
+            Some(_) => json!({"tools": {}}),
+        }
+    }
+
+    fn tools(&self) -> Value {
+        match &self.store {
+            None => json!([]),
+            Some(_) => tools(self.is_project()),
+        }
     }
 
     /// None for notifications, which get no answer.
@@ -147,9 +206,9 @@ impl Server {
                 .unwrap_or(LEGACY[0]);
             return Ok(json!({
                 "protocolVersion": version,
-                "capabilities": {"tools": {}},
+                "capabilities": self.capabilities(),
                 "serverInfo": server_info(),
-                "instructions": INSTRUCTIONS,
+                "instructions": self.instructions(),
             }));
         }
         let meta = params.get("_meta");
@@ -177,11 +236,11 @@ impl Server {
         let mut result = match method {
             "server/discover" if modern => cacheable(json!({
                 "supportedVersions": [MODERN],
-                "capabilities": {"tools": {}},
-                "instructions": INSTRUCTIONS,
+                "capabilities": self.capabilities(),
+                "instructions": self.instructions(),
             })),
-            "tools/list" if modern => cacheable(json!({"tools": tools()})),
-            "tools/list" => json!({"tools": tools()}),
+            "tools/list" if modern => cacheable(json!({"tools": self.tools()})),
+            "tools/list" => json!({"tools": self.tools()}),
             "tools/call" => self.call(params)?,
             "ping" if !modern => json!({}),
             _ => return fail(METHOD_NOT_FOUND, format!("unknown method: {method}")),
@@ -224,94 +283,94 @@ impl Server {
     }
 
     fn run(&mut self, name: &str, arguments: Value, label: Label) -> Option<crate::Result<String>> {
+        let store = self.store.as_mut()?;
         Some(match name {
-            "start" => read(arguments).and_then(|a| self.start(a)),
-            "scan" => read(arguments).and_then(|a| self.scan(a)),
-            "who" => read(arguments).and_then(|a| self.who(a)),
-            "open" => read(arguments).and_then(|a| self.open(a, label)),
-            "save" => read(arguments).and_then(|a| self.save(a, label)),
-            "link" => read(arguments).and_then(|a| self.link(a, label)),
-            "correct" => read(arguments).and_then(|a| self.correct(a, label)),
-            "review" => read(arguments).and_then(|a| self.review(a, label)),
+            "start" => read(arguments).and_then(|a| start(store, a)),
+            "scan" => read(arguments).and_then(|a| scan(store, a)),
+            "who" => read(arguments).and_then(|a| who(store, a)),
+            "open" => read(arguments).and_then(|a| open(store, a, label)),
+            "save" => read(arguments).and_then(|a| save(store, a, label)),
+            "link" => read(arguments).and_then(|a| link(store, a, label)),
+            "correct" => read(arguments).and_then(|a| correct(store, a, label)),
+            "review" => read(arguments).and_then(|a| review(store, a, label)),
             _ => return None,
         })
     }
+}
 
-    fn start(&mut self, _: Nothing) -> crate::Result<String> {
-        Ok(render::start(&self.store.start()?, &new_session()))
-    }
+fn start(store: &mut Store, _: Nothing) -> crate::Result<String> {
+    Ok(render::start(&store.start()?, &new_session()))
+}
 
-    fn scan(&mut self, a: ScanArguments) -> crate::Result<String> {
-        let limit = a.limit.unwrap_or(SCAN_DEFAULT).clamp(1, SCAN_MOST);
-        Ok(render::scan(&self.store.scan(&a.query, limit)?))
-    }
+fn scan(store: &mut Store, a: ScanArguments) -> crate::Result<String> {
+    let limit = a.limit.unwrap_or(SCAN_DEFAULT).clamp(1, SCAN_MOST);
+    Ok(render::scan(&store.scan(&a.query, limit)?))
+}
 
-    fn who(&mut self, _: Nothing) -> crate::Result<String> {
-        Ok(render::callers(&self.store.callers()?))
-    }
+fn who(store: &mut Store, _: Nothing) -> crate::Result<String> {
+    Ok(render::callers(&store.callers()?, store.is_project()))
+}
 
-    fn open(&mut self, a: OpenArguments, label: Label) -> crate::Result<String> {
-        let id = a.id.parse()?;
-        let via = a.via.map(|v| v.parse()).transpose()?;
-        let open = |s: &mut Store| s.open(id, a.session.as_deref(), via);
-        let opened = self.store.labelled(label, open)?;
-        Ok(render::opened(&opened, a.history))
-    }
+fn open(store: &mut Store, a: OpenArguments, label: Label) -> crate::Result<String> {
+    let id = a.id.parse()?;
+    let via = a.via.map(|v| v.parse()).transpose()?;
+    let open = |s: &mut Store| s.open(id, a.session.as_deref(), via);
+    let opened = store.labelled(label, open)?;
+    Ok(render::opened(&opened, a.history))
+}
 
-    fn save(&mut self, a: SaveArguments, label: Label) -> crate::Result<String> {
-        let new = NewMemory {
-            summary: a.summary,
-            body: a.body,
-            source: a.source,
-            date: a.date,
-            keywords: a.keywords,
-            pinned: a.pinned,
-        };
-        let saved = self.store.labelled(label, |s| s.save(new))?;
-        Ok(render::saved(&saved))
-    }
+fn save(store: &mut Store, a: SaveArguments, label: Label) -> crate::Result<String> {
+    let new = NewMemory {
+        summary: a.summary,
+        body: a.body,
+        source: a.source,
+        date: a.date,
+        keywords: a.keywords,
+        pinned: a.pinned,
+    };
+    let saved = store.labelled(label, |s| s.save(new))?;
+    Ok(render::saved(&saved))
+}
 
-    fn link(&mut self, a: LinkArguments, label: Label) -> crate::Result<String> {
-        let (from, to): (Id, Id) = (a.from.parse()?, a.to.parse()?);
-        if a.remove {
-            let unlink = |s: &mut Store| s.unlink(from, &a.relation, to);
-            self.store.labelled(label, unlink)?;
-            Ok(format!(
-                "Removed the link {from} {} {to}.",
-                a.relation.trim()
-            ))
-        } else {
-            let link = |s: &mut Store| s.link(from, &a.relation, to);
-            self.store.labelled(label, link)?;
-            Ok(format!("Linked: {from} {} {to}.", a.relation.trim()))
-        }
-    }
-
-    fn correct(&mut self, a: CorrectArguments, label: Label) -> crate::Result<String> {
-        let id: Id = a.id.parse()?;
-        let change = Correction {
-            reason: a.reason,
-            summary: a.summary,
-            body: a.body,
-            source: a.source,
-            date: a.date,
-            keywords: a.keywords,
-            pinned: a.pinned,
-        };
-        let linked = self.store.labelled(label, |s| s.correct(id, change))?;
-        Ok(render::corrected(id, &linked))
-    }
-
-    fn review(&mut self, a: ReviewArguments, label: Label) -> crate::Result<String> {
-        let id: Id = a.id.parse()?;
-        self.store.labelled(label, |s| s.review(id, &a.how))?;
-        Ok(format!("Noted that {id} was checked and still holds."))
+fn link(store: &mut Store, a: LinkArguments, label: Label) -> crate::Result<String> {
+    let (from, to): (Id, Id) = (a.from.parse()?, a.to.parse()?);
+    if a.remove {
+        let unlink = |s: &mut Store| s.unlink(from, &a.relation, to);
+        store.labelled(label, unlink)?;
+        Ok(format!(
+            "Removed the link {from} {} {to}.",
+            a.relation.trim()
+        ))
+    } else {
+        let link = |s: &mut Store| s.link(from, &a.relation, to);
+        store.labelled(label, link)?;
+        Ok(format!("Linked: {from} {} {to}.", a.relation.trim()))
     }
 }
 
+fn correct(store: &mut Store, a: CorrectArguments, label: Label) -> crate::Result<String> {
+    let id: Id = a.id.parse()?;
+    let change = Correction {
+        reason: a.reason,
+        summary: a.summary,
+        body: a.body,
+        source: a.source,
+        date: a.date,
+        keywords: a.keywords,
+        pinned: a.pinned,
+    };
+    let linked = store.labelled(label, |s| s.correct(id, change))?;
+    Ok(render::corrected(id, &linked))
+}
+
+fn review(store: &mut Store, a: ReviewArguments, label: Label) -> crate::Result<String> {
+    let id: Id = a.id.parse()?;
+    store.labelled(label, |s| s.review(id, &a.how))?;
+    Ok(format!("Noted that {id} was checked and still holds."))
+}
 #[cfg(feature = "server")]
 pub(crate) fn is_tool(name: &str) -> bool {
-    let tools = tools();
+    let tools = tools(false);
     let mut names = tools.as_array().into_iter().flatten().map(|t| &t["name"]);
     names.any(|known| known == name)
 }
@@ -319,8 +378,12 @@ pub(crate) fn is_tool(name: &str) -> bool {
 /// A name for one conversation, so that opening a memory twice in it counts
 /// once. The protocol has no sessions of its own to use for this.
 pub fn new_session() -> String {
+    format!("s{:012x}", random() >> 16)
+}
+
+pub(crate) fn random() -> u64 {
     // RandomState is seeded by the operating system.
-    format!("s{:012x}", RandomState::new().hash_one(0) >> 16)
+    RandomState::new().hash_one(0)
 }
 
 /// What a program calls itself, such as "Claude Code".
@@ -416,17 +479,38 @@ struct ReviewArguments {
     how: String,
 }
 
-fn tools() -> Value {
+fn tools(is_project: bool) -> Value {
     let text = |about: &str| json!({"type": "string", "description": about});
     let flag = |about: &str| json!({"type": "boolean", "description": about});
     let list =
         |about: &str| json!({"type": "array", "items": {"type": "string"}, "description": about});
     let pinned = "Keep it in every session whatever its strength. For standing rules and \
                   preferences, which are followed from the summary alone and so are never opened.";
-    let by = text(
-        "Who you are, such as \"Claude Code on the laptop, garden\". Always give it. It is shown \
-         with the memory as self-reported.",
-    );
+    let by = text(match is_project {
+        true => {
+            "What kind of Claude you are, such as \"Claude Code\". Always give it, without the name \
+             of a person or a machine, because it goes in the repository. It is shown with the \
+             memory as self-reported."
+        }
+        false => {
+            "Who you are, such as \"Claude Code on the laptop, garden\". Always give it. It is shown \
+             with the memory as self-reported."
+        }
+    });
+    let save = match is_project {
+        true => {
+            "Remember one new fact about this project. It goes in the repository, for everyone who \
+             can read that. Scan first, and correct an existing memory if it covers the same thing."
+        }
+        false => {
+            "Remember one new fact. Scan first, and correct an existing memory if it covers the \
+             same thing."
+        }
+    };
+    let example = match is_project {
+        true => "The memory to read, such as p7f3qkd",
+        false => "The memory to read, such as m42",
+    };
     let model = text(
         "The model identifier your session states right now, such as claude-opus-5-5. Leave it \
          out if you don't know it; never guess.",
@@ -468,7 +552,7 @@ fn tools() -> Value {
             false,
             &["id"],
             json!({
-                "id": text("The memory to read, such as m42"),
+                "id": text(example),
                 "session": text("The session name from start or from the beginning of the conversation"),
                 "via": text("The memory whose link led here, if you haven't opened that memory in full just before"),
                 "history": flag("Also show in full what it said before each correction, and who linked it"),
@@ -478,8 +562,7 @@ fn tools() -> Value {
         ),
         tool(
             "save",
-            "Remember one new fact. Scan first, and correct an existing memory if it covers the \
-             same thing.",
+            save,
             false,
             &["summary", "body", "source"],
             json!({

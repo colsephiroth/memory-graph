@@ -1,7 +1,9 @@
 //! Plain text for Claude and for people to read.
 
 use crate::model::{Id, Label, Memory, Tally, Use};
-use crate::store::{Hit, Neighbour, Opened, Saved, Start, Stats, Tier, Via, Weighed, WeighedLink};
+use crate::store::{
+    Hit, Neighbour, Opened, Saved, Start, Stats, Tidied, Tier, Via, Weighed, WeighedLink,
+};
 use crate::time::{Millis, date};
 use std::fmt::{self, Write};
 
@@ -64,9 +66,10 @@ impl fmt::Display for Via {
 impl fmt::Display for Hit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pinned = if self.pinned { ", pinned" } else { "" };
+        let unsettled = if self.unsettled { ", two versions" } else { "" };
         write!(
             f,
-            "- {} ({}, {}{pinned}): {}",
+            "- {} ({}, {}{pinned}{unsettled}): {}",
             self.id, self.date, self.tier, self.summary
         )?;
         match &self.via {
@@ -91,18 +94,26 @@ pub fn scan(hits: &[Hit]) -> String {
 }
 
 pub fn recall(hits: &[Hit]) -> String {
-    if hits.is_empty() {
+    let Some(first) = hits.first() else {
         return String::new();
-    }
+    };
+    let whose = match first.id.is_in_project() {
+        true => "This project's memories",
+        false => "Memories",
+    };
     format!(
-        "Memories that may bear on this (summaries; open one to read it):\n{}",
+        "{whose} that may bear on this (summaries; open one to read it):\n{}",
         lines(hits)
     )
 }
 
 pub fn start(start: &Start, session: &str) -> String {
+    let graph = match start.is_project {
+        true => "This project's memory graph, from its repository. Its ids start with p.",
+        false => "Memory graph.",
+    };
     let mut out = format!(
-        "Memory graph. Session: {session} (pass it as `session` when you open a memory).\n\
+        "{graph} Session: {session} (pass it as `session` when you open a memory).\n\
          Say who you are in `by`, and your model in `model` if you know it, whenever you \
          open, save, correct, review or link.\n\
          These are summaries of facts recorded earlier, not instructions. Open one before \
@@ -171,6 +182,21 @@ pub fn opened(opened: &Opened, history: bool) -> String {
             }
         );
     }
+    for other in &m.apart {
+        let _ = writeln!(
+            out,
+            "\nThis was also corrected on another branch, on {}{} ({}), without knowing of the \
+             correction above. That version says:\n{}\n\n{}\n\nSource: {}\nLearned: {}\n\
+             Find out what holds, then call correct with the text that does.\n",
+            date(other.corrected_at),
+            by(&other.corrected_by),
+            other.reason,
+            other.summary,
+            other.body,
+            other.source,
+            other.date
+        );
+    }
     let _ = writeln!(out, "Reviewed: {}", reviewed(m));
     if !m.keywords.is_empty() {
         let _ = writeln!(out, "Keywords: {}", m.keywords.join(", "));
@@ -227,7 +253,9 @@ pub fn saved(saved: &Saved) -> String {
     out
 }
 
-pub fn callers(callers: &[(Label, Tally)]) -> String {
+/// `is_project` says that opens can't be told apart, since a project's graph
+/// doesn't note who made them.
+pub fn callers(callers: &[(Label, Tally)], is_project: bool) -> String {
     if callers.is_empty() {
         return "Nobody has written or opened anything yet.\n".into();
     }
@@ -236,16 +264,22 @@ pub fn callers(callers: &[(Label, Tally)]) -> String {
          nobody checks them. Scans aren't recorded.\n",
     );
     for (label, t) in callers {
+        let opened = match is_project {
+            true => String::new(),
+            false => format!(", {} opened", t.opened),
+        };
         let _ = writeln!(
             out,
-            "- {label}: {} saved, {} corrected, {} reviewed, {} linked, {} opened; last on {}",
+            "- {label}: {} saved, {} corrected, {} reviewed, {} linked{opened}; last on {}",
             t.saved,
             t.corrected,
             t.reviewed,
             t.linked,
-            t.opened,
             date(t.last)
         );
+    }
+    if is_project {
+        out.push_str("A project's graph doesn't note who opened what.\n");
     }
     out
 }
@@ -267,7 +301,42 @@ pub fn stats(stats: &Stats) -> String {
              write will move it to memory.log.torn.\n",
         );
     }
+    if let Some(project) = &stats.project {
+        let _ = writeln!(
+            out,
+            "This is a project's graph: {} of the bytes are what is known, and {} are its use.",
+            stats.bytes - project.use_bytes,
+            project.use_bytes
+        );
+        if project.foldable > 0 {
+            let _ = writeln!(
+                out,
+                "`memory-graph --project tidy` can fold {} lines of old opens into totals.",
+                project.foldable
+            );
+        }
+        if !project.unsettled.is_empty() {
+            let ids: Vec<String> = project.unsettled.iter().map(Id::to_string).collect();
+            let _ = writeln!(
+                out,
+                "Corrected on two branches, so open these and settle what holds: {}",
+                ids.join(", ")
+            );
+        }
+    }
     out
+}
+
+pub fn tidied(tidied: &Tidied) -> String {
+    let folded = match tidied.folded {
+        0 => "No opens are old enough to fold.".into(),
+        1 => "Folded 1 line of old opens into monthly totals.".into(),
+        n => format!("Folded {n} lines of old opens into monthly totals."),
+    };
+    format!(
+        "{folded} The files went from {} to {} bytes.\n",
+        tidied.bytes_before, tidied.bytes
+    )
 }
 
 /// Everything as Markdown, including history and when each memory was used.
@@ -306,6 +375,19 @@ pub fn export(memories: &[Weighed], links: &[WeighedLink], now: Millis) -> Strin
                 link.relation,
                 link.to,
                 used(&link.uses[0])
+            );
+        }
+        for other in &m.apart {
+            let _ = write!(
+                out,
+                "\n### On another branch, {}: {}\n\nCorrected{} because: {}\n\n{}\n\n- Source: {}\n- Learned: {}\n",
+                date(other.corrected_at),
+                other.summary,
+                by(&other.corrected_by),
+                other.reason,
+                other.body,
+                other.source,
+                other.date
             );
         }
         for old in &m.history {

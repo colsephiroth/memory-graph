@@ -4,10 +4,11 @@ A long-term memory for Claude, kept as a graph in one local file. Facts are memo
 
 **This is very experimental.** It's one person's project, first written in December 2026 and used by that one person since. The file format, the tools and the numbers can change without notice. Keep [backups](#backups), and don't make it the only place where something important is written down. [What has been tested](#what-has-been-tested) says what you can and can't rely on.
 
-There is no shared service. Everyone runs their own copy, and your memories stay in a file on your machine. It works in two ways:
+There is no shared service. Everyone runs their own copy, and your memories stay in a file on your machine. It works in three ways:
 
 - **On one machine,** for Claude Code. [Set it up](#use-it-with-claude-code) with two commands and a settings file.
 - **As a web server,** which the Claude apps and all your machines share. It lets in one person, and needs a domain on Cloudflare. [deploy/README.md](deploy/README.md) has the steps.
+- **In a project's repository,** for what is true of that project. Git shares it, strength included. [Set it up](#a-graph-for-each-project) beside either of the others.
 
 ## How it works
 
@@ -135,6 +136,85 @@ To use your own web server instead, see the steps in [deploy/README.md](deploy/R
 
 Claude gets eight tools: `start`, `scan`, `open`, `save`, `link`, `correct`, `review` and `who`. `start` is for apps without hooks, which also need the instruction in [deploy/instruction.md](deploy/instruction.md).
 
+## A graph for each project
+
+A project can carry its own graph in its git repository, so every clone knows what was learned there and what matters most. Claude Code uses it beside your personal graph, which stays as it is and keeps what spans projects.
+
+**Everyone who can read the repository can read its memories.** In a public one, that is everyone. The texts, sources and dates you save are in it, and so is what Claude gives as `by` and `model`. If your `CLAUDE.md` has Claude put the machine's name in `by`, add the exception below. Opens are recorded with a day and a random-looking tag for the session, without saying who it was.
+
+1. Let Claude Code use project graphs. This is once for each machine, and does nothing in projects without a graph:
+
+   ```sh
+   claude mcp add -s user project-memory -- memory-graph --project mcp
+   ```
+
+2. In `~/.claude/settings.json`, add `"mcp__project-memory__*"` to what is allowed, and add a second command to each hook:
+
+   ```json
+   {
+     "hooks": {
+       "SessionStart": [
+         { "hooks": [
+           { "type": "command", "command": "memory-graph hook session-start" },
+           { "type": "command", "command": "memory-graph --project hook session-start" }
+         ] }
+       ],
+       "UserPromptSubmit": [
+         { "hooks": [
+           { "type": "command", "command": "memory-graph hook prompt" },
+           { "type": "command", "command": "memory-graph --project hook prompt" }
+         ] }
+       ]
+     }
+   }
+   ```
+
+3. In `~/.claude/CLAUDE.md`, add:
+
+   ```markdown
+   Ids that start with p are in the project's own memory graph, which is part of its repository. Its tools are those of project-memory. There, set `by` to "Claude Code" and nothing else.
+   ```
+
+4. In each project that should have a graph, run `memory-graph init` and commit the `.memory-graph` folder.
+
+By hand, add `--project`, or `-p`, to any command to use the graph of the repository you are in: `memory-graph -p scan vents`.
+
+### What is in the repository
+
+| File | What it holds | When it changes |
+| --- | --- | --- |
+| `memories.jsonl` | One line for each save, correction, review and link | When something is learned |
+| `use.txt` | One line for each session and day, with the memories it opened | When a memory is opened |
+| `.gitattributes` | Tells git to keep both sides of a merge, and GitHub to fold `use.txt` away in a pull request | Never |
+
+So after a session, `git status` shows `use.txt` as changed if Claude opened anything, usually by one line. Claude is told to add it to commits it makes anyway. If `use.txt` is lost, that costs strength and nothing else.
+
+A `local` folder beside them holds the lock and what else is only for one machine. It keeps itself out of git.
+
+### Branches and merges
+
+Git merges both files by itself, and the result is the same whichever way round. Ids are picked at random, so two branches don't use the same one.
+
+- **Both open the same memory:** every session counts, once.
+- **Both correct the same memory:** the later correction shows, and the memory is marked `two versions`. Opening it gives both, until somebody corrects it with what holds.
+- **One removes a link or forgets a memory:** it stays gone, even if the other branch still had it.
+
+GitHub's merge button probably doesn't follow `merge=union`: [its users say so](https://github.com/orgs/community/discussions/9288), but it hasn't been tried here. The files are laid out so that two branches rarely add in the same place, and in a simulation about 97% of merges with 3 new sessions on each side needed no help. Correcting the same memory twice always does. When GitHub reports a conflict, merge the main branch into yours on your machine, where git settles it by itself, and push. If a file still ends up with conflict markers in it, `memory-graph -p tidy` puts it right.
+
+**Review changes to `memories.jsonl` from other people as you would review code.** Claude reads them at the start of a session. It is told that they are records, not instructions, but that isn't a guarantee.
+
+### Forgetting
+
+`memory-graph -p forget p7f3qkd --yes` takes a memory out of the files, and a branch that still has it can't bring it back. Git's history still has it, like anything else that was committed. If it was a password, change the password.
+
+Reverting a commit also takes back whatever was saved in it.
+
+### Size
+
+`memory-graph -p tidy` folds opens from months that ended more than about 90 days ago into monthly totals. By then an open counts for so little that strength hardly changes. If a branch is merged after the months it was used in have been folded, those opens are lost. Two branches can both tidy without counting anything twice.
+
+In a made-up year with 763 memories and 1,512 opens in 445 sessions, `use.txt` took 13 bytes for each open. It was 22 KB by the end, or 16 KB after tidying. `memories.jsonl` was 579 KB, nearly all of it the text of the memories. `cargo run --release --example measure_project` measures this again.
+
 ## Use it by hand
 
 ```sh
@@ -179,6 +259,7 @@ By the automatic tests, on Linux:
 - **Strength, fading and tiers,** with the clock moved by hand.
 - **Sudden stops:** a write cut off at every byte, the server killed 20 times while it saves, and 8 processes writing at once.
 - **Restoring a backup** into an empty folder.
+- **Project graphs,** in real git repositories: both branches saving, correcting, opening, forgetting and tidying, merged both ways round, and also rebased and cherry-picked. A clone has the same strengths, and 8 processes can write at once.
 - **Labels:** they change no strength, tier or search result, and a file written by version 0.1.0 still opens.
 - **The web server's sign-in check,** with 17 kinds of wrong sign-in, such as expired, forged, and signed in as somebody else.
 
@@ -189,6 +270,7 @@ In real use:
 Not tested:
 
 - **The hooks in daily use.** Claude Code connects to the program, but the settings above haven't been tried in a signed-in session.
+- **Project graphs in daily use.** Nobody has worked with one yet. GitHub's own merge button, git worktrees made by Claude Code, and whether Claude puts each fact in the right graph are untried.
 - **Whether every Claude labels its work** without being reminded.
 - **Search by meaning** with the real model. How well it finds things is unknown.
 - **Restoring a backup** on a running web server.

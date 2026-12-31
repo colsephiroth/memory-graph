@@ -69,7 +69,7 @@ impl Index {
             .insert(memory.id, Document { weights, length });
     }
 
-    fn remove(&mut self, id: Id) {
+    pub fn remove(&mut self, id: Id) {
         let Some(old) = self.documents.remove(&id) else {
             return;
         };

@@ -1,6 +1,6 @@
 use clap::{Args, Parser, Subcommand};
 use memory_graph::time::{Clock, SystemClock};
-use memory_graph::{Correction, Error, Id, Label, NewMemory, Result, Store, mcp, render};
+use memory_graph::{Correction, Error, Id, Label, NewMemory, Result, Store, mcp, project, render};
 use serde::Deserialize;
 use std::io::{Read, stdin, stdout};
 use std::path::PathBuf;
@@ -13,6 +13,9 @@ struct Cli {
     /// Where the memories are kept [default: ~/.memory-graph]
     #[arg(long, global = true, env = "MEMORY_GRAPH_DIR")]
     dir: Option<PathBuf>,
+    /// Use the graph in this project's repository, whatever --dir says
+    #[arg(long, short = 'p', global = true)]
+    project: bool,
     /// A folder with a language model, to search by meaning as well as by words
     #[arg(long, global = true, env = "MEMORY_GRAPH_MODEL")]
     model: Option<PathBuf>,
@@ -25,6 +28,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Make a memory graph for this project, in its repository
+    Init,
+    /// Fold a project's old opens into monthly totals, and settle its files after a merge
+    Tidy,
     /// Search for summaries; changes nothing
     Scan {
         #[arg(required = true)]
@@ -182,11 +189,58 @@ fn main() -> ExitCode {
     }
 }
 
+/// Where to look for the project. Claude Code says so to the programs it starts
+/// for a session, which may not run in that folder.
+fn project_folder(command: &Command) -> Result<PathBuf> {
+    let from_claude = matches!(command, Command::Mcp | Command::Hook(_));
+    let told = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|dir| !dir.is_empty());
+    match told.filter(|_| from_claude) {
+        Some(dir) => Ok(dir.into()),
+        None => Ok(std::env::current_dir()?),
+    }
+}
+
+fn personal_folder() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".memory-graph"))
+}
+
 fn run(cli: Cli) -> Result<()> {
-    let dir = cli
-        .dir
-        .or_else(|| std::env::home_dir().map(|home| home.join(".memory-graph")))
-        .ok_or_else(|| Error::Invalid("no home folder found; give one with --dir".into()))?;
+    if let Command::Init = cli.command {
+        let dir = project::place_for(&project_folder(&cli.command)?);
+        let dir = dir.ok_or_else(|| Error::Invalid("this isn't in a git repository".into()))?;
+        if personal_folder().is_some_and(|personal| personal == dir) {
+            let why = "this repository is your home folder, where your personal graph goes";
+            return Err(Error::Invalid(why.into()));
+        }
+        Store::make_project(&dir)?;
+        println!(
+            "Made {}. Commit that folder to share it.\n\
+             What Claude saves there can be read by everyone who can read the repository. In a \
+             public one, that is everyone.",
+            dir.display()
+        );
+        return Ok(());
+    }
+    let dir = if cli.project {
+        let Some(dir) = project::find(&project_folder(&cli.command)?) else {
+            // These run in every project once they are set up, so having no
+            // graph is nothing to complain about.
+            return match cli.command {
+                Command::Mcp => {
+                    Ok(mcp::Server::without_store().serve(stdin().lock(), stdout().lock())?)
+                }
+                Command::Hook(_) => Ok(()),
+                _ => Err(Error::Invalid(
+                    "this project has no memory graph; `memory-graph init` makes one".into(),
+                )),
+            };
+        };
+        dir
+    } else {
+        cli.dir
+            .or_else(personal_folder)
+            .ok_or_else(|| Error::Invalid("no home folder found; give one with --dir".into()))?
+    };
 
     if let Command::Restore { file } = &cli.command {
         let mut store = Store::restore(file, &dir)?;
@@ -276,10 +330,17 @@ fn run(cli: Cli) -> Result<()> {
                 )));
             }
             store.forget(id)?;
-            println!("Erased {id}. Backups made earlier still have it.");
+            if store.is_project() {
+                println!(
+                    "Erased {id} from the files, and it stays out when a branch that has it is \
+                     merged. Git's history still has it, so if it was a secret, change the secret."
+                );
+            } else {
+                println!("Erased {id}. Backups made earlier still have it.");
+            }
         }
         Command::Start => print!("{}", render::start(&store.start()?, &mcp::new_session())),
-        Command::Who => print!("{}", render::callers(&store.callers()?)),
+        Command::Who => print!("{}", render::callers(&store.callers()?, store.is_project())),
         Command::Check => print!("{}", render::stats(&store.stats()?)),
         Command::Export => {
             let (memories, links) = store.everything()?;
@@ -301,7 +362,8 @@ fn run(cli: Cli) -> Result<()> {
                 backup.path.display()
             );
         }
-        Command::Restore { .. } => unreachable!("handled above"),
+        Command::Tidy => print!("{}", render::tidied(&store.tidy()?)),
+        Command::Init | Command::Restore { .. } => unreachable!("handled above"),
         Command::Index => {
             if cli.model.is_none() {
                 return Err(Error::Invalid("say where the model is with --model".into()));

@@ -1,9 +1,10 @@
 //! The memory store: everything Claude and the command line can do.
 
 use crate::error::invalid;
-use crate::log::{Header, Log};
+use crate::log::{Header, Lock, Log};
 use crate::meaning::{self, Key, Meaning};
 use crate::model::{Action, Event, Graph, Id, Label, Link, LinkKey, Memory, TOGETHER, Tally, Use};
+use crate::project::{Added, Project};
 use crate::search::{Index, Match};
 use crate::strength::Policy;
 use crate::time::{Clock, HOUR, Millis, SystemClock, date, is_date};
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 pub const SUMMARY_LIMIT: usize = 200;
 pub const BODY_LIMIT: usize = 20_000;
-const SHORT_LIMIT: usize = 300;
+pub(crate) const SHORT_LIMIT: usize = 300;
 const KEYWORD_LIMIT: usize = 20;
 
 /// Without a session to go by, opens this close together count once.
@@ -22,8 +23,8 @@ const UNNAMED_GAP: Millis = 4 * HOUR;
 /// A memory is connected to the last few others opened before it in the same
 /// session, if they were opened recently. Connecting it to all of them would
 /// tie everything in a long session to everything else.
-const TOGETHER_MOST: usize = 3;
-const TOGETHER_WITHIN: Millis = HOUR;
+pub(crate) const TOGETHER_MOST: usize = 3;
+pub(crate) const TOGETHER_WITHIN: Millis = HOUR;
 
 /// Memories opened together in one session may be a coincidence. A scan follows
 /// such a link only once this many sessions have borne it out.
@@ -88,6 +89,8 @@ pub struct Hit {
     pub date: String,
     pub tier: Tier,
     pub pinned: bool,
+    /// Corrected on two branches, and nobody has said yet which holds.
+    pub unsettled: bool,
     /// Set when it matched only through a link.
     pub via: Option<Via>,
 }
@@ -133,6 +136,8 @@ pub struct Start {
     pub hot: Vec<Hit>,
     pub warm: usize,
     pub cold: usize,
+    /// It is a project's graph, and so shared through git.
+    pub is_project: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -147,6 +152,26 @@ pub struct Stats {
     pub bytes: u64,
     /// A write was cut off at the end of the file. It was never reported as saved.
     pub torn: bool,
+    /// Set for a project's graph.
+    pub project: Option<ProjectStats>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ProjectStats {
+    /// How much of `bytes` is about use.
+    pub use_bytes: u64,
+    /// Lines of opens that `tidy` would fold.
+    pub foldable: usize,
+    /// Memories corrected on two branches, with nobody having settled it.
+    pub unsettled: Vec<Id>,
+}
+
+/// What `tidy` did.
+#[derive(Debug, PartialEq)]
+pub struct Tidied {
+    pub folded: usize,
+    pub bytes_before: u64,
+    pub bytes: u64,
 }
 
 impl Stats {
@@ -160,8 +185,16 @@ pub struct Backup {
     pub path: PathBuf,
 }
 
+/// Where the memories are kept.
+enum Files {
+    /// One file that is only ever added to, for one person.
+    Log(Log),
+    /// Two files in a project's repository, for git to merge.
+    Project(Box<Project>),
+}
+
 pub struct Store {
-    log: Log,
+    files: Files,
     clock: Box<dyn Clock>,
     policy: Policy,
     /// Goes on whatever is written. Set only by `labelled`.
@@ -172,6 +205,7 @@ pub struct Store {
     meaning: Option<Meaning>,
     /// The text that stands for each memory in a search by meaning.
     keys: HashMap<Id, Key>,
+    /// For files that are only useful on this machine.
     dir: PathBuf,
     header: Option<Header>,
     end: u64,
@@ -179,15 +213,28 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens the memories in a folder, making it if needed.
+    /// Makes an empty graph for a project, in a folder of its own.
+    pub fn make_project(dir: &Path) -> Result<()> {
+        Project::make(dir)
+    }
+
+    /// Opens the memories in a folder, making it if needed. If the folder holds
+    /// a project's graph, it opens that.
     pub fn open_dir(dir: &Path) -> Result<Self> {
         Self::with(dir, Box::new(SystemClock), Policy::default())
     }
 
     pub fn with(dir: &Path, clock: Box<dyn Clock>, policy: Policy) -> Result<Self> {
-        let log = Log::open(dir, clock.now())?;
+        let (files, dir) = if Project::is_at(dir) {
+            (
+                Files::Project(Box::new(Project::new(dir))),
+                Project::local(dir),
+            )
+        } else {
+            (Files::Log(Log::open(dir, clock.now())?), dir.to_path_buf())
+        };
         let mut store = Self {
-            log,
+            files,
             clock,
             policy,
             label: Label::default(),
@@ -195,7 +242,7 @@ impl Store {
             index: Index::default(),
             meaning: None,
             keys: HashMap::new(),
-            dir: dir.to_path_buf(),
+            dir,
             header: None,
             end: 0,
             torn: false,
@@ -228,7 +275,7 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         let count = new.len();
         if count > 0 {
-            let _lock = self.log.lock_exclusive()?;
+            let _lock = self.lock()?;
             self.catch_up()?;
             if let Some(meaning) = &mut self.meaning {
                 meaning.add(new)?;
@@ -281,6 +328,7 @@ impl Store {
                 hot: hot.map(|id| s.hit(id, &tiers, None)).collect(),
                 warm: tiers.values().filter(|t| **t == Tier::Warm).count(),
                 cold: tiers.values().filter(|t| **t == Tier::Cold).count(),
+                is_project: s.is_project(),
             }
         })
     }
@@ -289,14 +337,27 @@ impl Store {
         self.read(|s| {
             let tiers = s.tiers();
             let count = |tier| tiers.values().filter(|t| **t == tier).count();
+            let project = match &s.files {
+                Files::Log(_) => None,
+                Files::Project(project) => {
+                    let memories = s.graph.memories.values();
+                    let unsettled = memories.filter(|m| !m.apart.is_empty());
+                    Some(ProjectStats {
+                        use_bytes: project.bytes().1 as u64,
+                        foldable: project.foldable(s.clock.now()),
+                        unsettled: unsettled.map(|m| m.id).collect(),
+                    })
+                }
+            };
             Stats {
                 hot: count(Tier::Hot),
                 warm: count(Tier::Warm),
                 cold: count(Tier::Cold),
                 links: s.graph.links.values().filter(|l| l.is_stated()).count(),
                 together: s.graph.links.values().filter(|l| !l.is_stated()).count(),
-                bytes: s.end,
+                bytes: s.bytes(),
                 torn: s.torn,
+                project,
             }
         })
     }
@@ -326,7 +387,11 @@ impl Store {
     /// Copies everything to a new file, which `restore` can start from.
     pub fn backup(&mut self, path: &Path) -> Result<Backup> {
         self.read(|s| {
-            s.log.copy_to(path, s.end)?;
+            s.personal_only()?;
+            let Files::Log(log) = &s.files else {
+                unreachable!("asked just before");
+            };
+            log.copy_to(path, s.end)?;
             Ok(Backup {
                 memories: s.graph.memories.len(),
                 path: path.to_path_buf(),
@@ -337,6 +402,7 @@ impl Store {
     /// Makes today's backup in a folder, unless it is there already, and deletes
     /// all but the newest `keep` that this made.
     pub fn backup_daily(&mut self, folder: &Path, keep: usize) -> Result<Backup> {
+        self.personal_only()?;
         std::fs::create_dir_all(folder)?;
         let today = folder.join(format!("memory-{}.log", date(self.clock.now())));
         let backup = if today.try_exists()? {
@@ -366,6 +432,9 @@ impl Store {
 
     /// Fills an empty folder from a backup.
     pub fn restore(backup: &Path, dir: &Path) -> Result<Self> {
+        if Project::is_at(dir) {
+            return invalid("this is a project's graph; restore into an empty folder");
+        }
         Log::restore(backup, dir)?;
         Self::open_dir(dir)
     }
@@ -387,6 +456,9 @@ impl Store {
         let session = session.map(str::trim).filter(|s| !s.is_empty());
         if let Some(session) = session {
             short("session", session)?;
+        }
+        if self.is_project() {
+            return self.open_in_project(id, session, via);
         }
         self.write(|s| {
             let now = s.clock.now();
@@ -430,19 +502,43 @@ impl Store {
             });
             Ok((actions, (strength_before, counted, connected)))
         })
-        .map(|(strength_before, counted, connected)| {
-            let tiers = self.tiers();
-            let memory = self.graph.memories[&id].clone();
-            Opened {
-                tier: tiers[&id],
-                strength_before,
-                strength: self.strength(&memory.uses),
-                counted,
-                connected,
-                neighbours: self.neighbours(id, &tiers),
-                memory,
-            }
-        })
+        .map(|(before, counted, connected)| self.opened(id, before, counted, connected))
+    }
+
+    fn open_in_project(
+        &mut self,
+        id: Id,
+        session: Option<&str>,
+        via: Option<Id>,
+    ) -> Result<Opened> {
+        let _lock = self.lock()?;
+        self.catch_up()?;
+        let before = self.strength(&self.memory(id)?.uses);
+        let is_linked = |v: &Id| self.graph.links_of(id).any(|l| l.other(id) == *v);
+        let via = via.filter(is_linked);
+        let now = self.clock.now();
+        let Files::Project(project) = &mut self.files else {
+            unreachable!("asked just before");
+        };
+        let (Added { counted, connected }, graph) = project.open(id, session, via, now)?;
+        if let Some(graph) = graph {
+            self.replace_graph(graph);
+        }
+        Ok(self.opened(id, before, counted, connected))
+    }
+
+    fn opened(&self, id: Id, before: f64, counted: bool, connected: Vec<Id>) -> Opened {
+        let tiers = self.tiers();
+        let memory = self.graph.memories[&id].clone();
+        Opened {
+            tier: tiers[&id],
+            strength_before: before,
+            strength: self.strength(&memory.uses),
+            counted,
+            connected,
+            neighbours: self.neighbours(id, &tiers),
+            memory,
+        }
     }
 
     pub fn save(&mut self, new: NewMemory) -> Result<Saved> {
@@ -462,7 +558,7 @@ impl Store {
             let tiers = s.tiers();
             let similar = matches.iter().filter(|m| m.words >= PROMPT_WORDS).take(3);
             let similar = similar.map(|m| s.hit(m.id, &tiers, None)).collect();
-            let id = Id(s.graph.next_id);
+            let id = s.new_id();
             let action = Action::Save {
                 id,
                 summary,
@@ -512,6 +608,9 @@ impl Store {
 
     pub fn unlink(&mut self, from: Id, relation: &str, to: Id) -> Result<()> {
         let relation = relation_text(relation)?;
+        if relation == TOGETHER && self.is_project() {
+            return invalid("that link comes from being opened together, and fades by itself");
+        }
         self.write(|s| {
             let key = LinkKey {
                 from,
@@ -589,23 +688,32 @@ impl Store {
     }
 
     /// Erases a memory, its history and its links from the file. This can't be
-    /// undone, and backups made earlier still have it.
+    /// undone, and backups made earlier still have it. So does git, if this is
+    /// a project's graph.
     pub fn forget(&mut self, id: Id) -> Result<()> {
-        let _lock = self.log.lock_exclusive()?;
-        let all = self.log.read(None)?;
+        let _lock = self.lock()?;
         self.catch_up()?;
         self.memory(id)?;
-        let header = Header {
-            generation: all.header.generation + 1,
-            next_id: self.graph.next_id,
-            ..all.header
-        };
-        let kept: Vec<Event> = all
-            .events
-            .into_iter()
-            .filter(|e| !e.action.mentions(id))
-            .collect();
-        self.log.rewrite(&header, &kept)?;
+        match &mut self.files {
+            Files::Log(log) => {
+                let all = log.read(None)?;
+                let header = Header {
+                    generation: all.header.generation + 1,
+                    next_id: self.graph.next_id,
+                    ..all.header
+                };
+                let kept: Vec<Event> = all
+                    .events
+                    .into_iter()
+                    .filter(|e| !e.action.mentions(id))
+                    .collect();
+                log.rewrite(&header, &kept)?;
+            }
+            Files::Project(project) => {
+                let graph = project.forget(id)?;
+                self.replace_graph(graph);
+            }
+        }
         meaning::erase(&self.dir)?;
         if let Some(meaning) = &mut self.meaning {
             self.keys.remove(&id);
@@ -613,6 +721,24 @@ impl Store {
             meaning.keep_only(|key| live.contains(&key))?;
         }
         self.catch_up()
+    }
+
+    /// Folds a project's old opens into monthly totals. Strength barely changes.
+    pub fn tidy(&mut self) -> Result<Tidied> {
+        let _lock = self.lock()?;
+        self.catch_up()?;
+        let bytes_before = self.bytes();
+        let now = self.clock.now();
+        let Files::Project(project) = &mut self.files else {
+            return invalid("only a project's graph needs this");
+        };
+        let (folded, graph) = project.tidy(now)?;
+        self.replace_graph(graph);
+        Ok(Tidied {
+            folded,
+            bytes_before,
+            bytes: self.bytes(),
+        })
     }
 
     /// The write itself is done by now. If this goes wrong the memory is still
@@ -624,36 +750,75 @@ impl Store {
     // Keeping up with the file, which other processes may write to as well.
 
     fn read<T>(&mut self, look: impl FnOnce(&Self) -> T) -> Result<T> {
-        let _lock = self.log.lock_shared()?;
+        let _lock = match &self.files {
+            Files::Log(log) => Some(log.lock_shared()?),
+            Files::Project(_) => None,
+        };
         self.catch_up()?;
         Ok(look(self))
     }
 
+    /// Keeps every other program from writing.
+    fn lock(&self) -> Result<Lock> {
+        match &self.files {
+            Files::Log(log) => log.lock_exclusive(),
+            Files::Project(project) => project.lock(),
+        }
+    }
+
     /// `plan` checks the request and says what to log. Nothing is logged if it fails.
     fn write<T>(&mut self, plan: impl FnOnce(&Self) -> Result<(Vec<Action>, T)>) -> Result<T> {
-        let _lock = self.log.lock_exclusive()?;
+        let _lock = self.lock()?;
         self.catch_up()?;
         let (actions, answer) = plan(self)?;
-        if !actions.is_empty() {
-            let at = self.clock.now();
-            let events: Vec<Event> = actions
-                .into_iter()
-                .map(|action| Event {
-                    at,
-                    label: self.label.clone(),
-                    action,
-                })
-                .collect();
-            self.end = self.log.append(self.end, &events)?;
-            self.torn = false;
-            self.apply(events);
+        if actions.is_empty() {
+            return Ok(answer);
         }
+        let at = self.clock.now();
+        let log = match &mut self.files {
+            Files::Log(log) => log,
+            Files::Project(project) => {
+                let graph = project.act(actions, &self.label, at)?;
+                self.replace_graph(graph);
+                return Ok(answer);
+            }
+        };
+        let events: Vec<Event> = actions
+            .into_iter()
+            .map(|action| Event {
+                at,
+                label: self.label.clone(),
+                action,
+            })
+            .collect();
+        self.end = log.append(self.end, &events)?;
+        self.torn = false;
+        self.apply(events);
         Ok(answer)
     }
 
     fn catch_up(&mut self) -> Result<()> {
+        match &mut self.files {
+            Files::Log(_) => self.read_on()?,
+            Files::Project(project) => {
+                if let Some(graph) = project.refresh()? {
+                    self.replace_graph(graph);
+                }
+            }
+        }
+        if let Some(meaning) = &mut self.meaning {
+            meaning.catch_up()?;
+        }
+        Ok(())
+    }
+
+    /// Reads what was added to the log.
+    fn read_on(&mut self) -> Result<()> {
+        let Files::Log(log) = &self.files else {
+            return Ok(());
+        };
         let position = self.header.as_ref().map(|h| (h.generation, self.end));
-        let tail = self.log.read(position)?;
+        let tail = log.read(position)?;
         if tail.from_start {
             self.graph = Graph {
                 next_id: tail.header.next_id,
@@ -666,10 +831,30 @@ impl Store {
         self.end = tail.end;
         self.torn = tail.torn;
         self.apply(tail.events);
-        if let Some(meaning) = &mut self.meaning {
-            meaning.catch_up()?;
-        }
         Ok(())
+    }
+
+    /// Takes on a graph that was built anew, and indexes only what is worded
+    /// differently in it.
+    fn replace_graph(&mut self, graph: Graph) {
+        let old = std::mem::replace(&mut self.graph, graph);
+        for id in old.memories.keys() {
+            if !self.graph.memories.contains_key(id) {
+                self.index.remove(*id);
+                self.keys.remove(id);
+            }
+        }
+        for (id, memory) in &self.graph.memories {
+            let same = |old: &Memory| {
+                old.summary == memory.summary
+                    && old.body == memory.body
+                    && old.keywords == memory.keywords
+            };
+            if !old.memories.get(id).is_some_and(same) {
+                self.index.put(memory);
+                self.keys.insert(*id, meaning::key(&meaning::text(memory)));
+            }
+        }
     }
 
     fn apply(&mut self, events: Vec<Event>) {
@@ -690,7 +875,49 @@ impl Store {
 
     // Working things out.
 
+    pub fn is_project(&self) -> bool {
+        matches!(self.files, Files::Project(_))
+    }
+
+    fn personal_only(&self) -> Result<()> {
+        if self.is_project() {
+            return invalid("a project's graph is kept in git, which has every version of it");
+        }
+        Ok(())
+    }
+
+    fn bytes(&self) -> u64 {
+        match &self.files {
+            Files::Log(_) => self.end,
+            Files::Project(project) => {
+                let (facts, usage) = project.bytes();
+                (facts + usage) as u64
+            }
+        }
+    }
+
+    fn new_id(&self) -> Id {
+        match &self.files {
+            Files::Log(_) => Id(self.graph.next_id),
+            Files::Project(project) => project.new_id(),
+        }
+    }
+
     fn memory(&self, id: Id) -> Result<&Memory> {
+        match (id.is_in_project(), self.is_project()) {
+            (true, false) => {
+                return invalid(format!(
+                    "{id} is in a project's memory graph, not in this one; use that graph's tools"
+                ));
+            }
+            (false, true) => {
+                return invalid(format!(
+                    "{id} isn't in this project's memory graph, where ids look like p7f3qkd; \
+                     if it is in another graph, use that one's tools"
+                ));
+            }
+            _ => {}
+        }
         self.graph.memories.get(&id).ok_or(Error::NotFound(id))
     }
 
@@ -754,6 +981,7 @@ impl Store {
             date: memory.date.clone(),
             tier: tiers[&id],
             pinned: memory.pinned,
+            unsettled: !memory.apart.is_empty(),
             via,
         }
     }

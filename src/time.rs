@@ -85,9 +85,60 @@ pub fn is_date(text: &str) -> bool {
     (1..=days).contains(&day)
 }
 
+/// The day a date starts at midnight UTC. None if it isn't a real date.
+pub fn day_start(text: &str) -> Option<Millis> {
+    if !is_date(text) {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| text[range].parse::<i64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    // The same algorithm the other way round.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * DAY)
+}
+
+/// The UTC time to the second, as `2026-12-27T18:04:05Z`.
+pub fn stamp(at: Millis) -> String {
+    let second = at.rem_euclid(DAY) / 1000;
+    let (hour, minute, second) = (second / 3600, second / 60 % 60, second % 60);
+    format!("{}T{hour:02}:{minute:02}:{second:02}Z", date(at))
+}
+
+/// Reads what `stamp` writes, and nothing else.
+pub fn parse_stamp(text: &str) -> Option<Millis> {
+    let (day, clock) = text.strip_suffix('Z')?.split_once('T')?;
+    let mut parts = clock.split(':').map(|part| part.parse::<i64>().ok());
+    let (hour, minute, second) = (parts.next()??, parts.next()??, parts.next()??);
+    let at = day_start(day)? + ((hour * 60 + minute) * 60 + second) * 1000;
+    (stamp(at) == text).then_some(at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stamps() {
+        for at in [0, 951_782_400_000, 1_798_329_600_000, 1_798_394_645_000] {
+            assert_eq!(parse_stamp(&stamp(at)), Some(at));
+            assert_eq!(day_start(&date(at)), Some(at - at % DAY));
+        }
+        assert_eq!(stamp(1_798_394_645_999), "2026-12-27T18:04:05Z");
+        for bad in [
+            "2026-12-27",
+            "2026-12-27T18:04Z",
+            "2026-12-27T24:00:00Z",
+            "2026-02-30T00:00:00Z",
+            "2026-12-27T+1:00:00Z",
+        ] {
+            assert_eq!(parse_stamp(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn dates() {

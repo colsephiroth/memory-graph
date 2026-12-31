@@ -9,14 +9,61 @@ use std::str::FromStr;
 /// The relation of a link made only because two memories were opened together.
 pub const TOGETHER: &str = "opened with";
 
-/// Shown as `m42`. Ids are never reused, even after a memory is forgotten.
+/// Shown as `m42`, or as `p7f3qkd` in a project's graph. Ids are never reused,
+/// even after a memory is forgotten.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Id(pub u64);
 
+/// Set in the ids of a project's graph, so that no memory there can be taken
+/// for one in a personal graph.
+const PROJECT: u64 = 1 << 63;
+
+impl Id {
+    /// Any number will do. Branches can't agree on the next number in a row, so
+    /// ids in a project's graph are picked at random from 729 million.
+    pub(crate) fn in_project(any: u64) -> Self {
+        Id(PROJECT | (any % code::COUNT))
+    }
+
+    pub fn is_in_project(self) -> bool {
+        self.0 & PROJECT != 0
+    }
+}
+
+/// Six digits and letters. Without vowels they don't spell anything, and
+/// without o and l nothing looks like a 0 or a 1.
+pub(crate) mod code {
+    pub const LETTERS: &[u8; 30] = b"0123456789bcdfghjkmnpqrstvwxyz";
+    pub const LENGTH: usize = 6;
+    pub const COUNT: u64 = 30u64.pow(LENGTH as u32);
+
+    pub fn write(mut number: u64) -> String {
+        let mut text = [0; LENGTH];
+        for place in text.iter_mut().rev() {
+            *place = LETTERS[(number % 30) as usize];
+            number /= 30;
+        }
+        text.into_iter().map(char::from).collect()
+    }
+
+    pub fn read(text: &str) -> Option<u64> {
+        if text.len() != LENGTH {
+            return None;
+        }
+        text.bytes().try_fold(0, |number, letter| {
+            let digit = LETTERS.iter().position(|l| *l == letter)?;
+            Some(number * 30 + digit as u64)
+        })
+    }
+}
+
 impl fmt::Display for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "m{}", self.0)
+        match self.is_in_project() {
+            true => write!(f, "p{}", code::write(self.0 & !PROJECT)),
+            false => write!(f, "m{}", self.0),
+        }
     }
 }
 
@@ -24,9 +71,15 @@ impl FromStr for Id {
     type Err = crate::Error;
 
     fn from_str(text: &str) -> crate::Result<Self> {
+        let project = text.trim().to_lowercase();
+        if let Some(number) = project.strip_prefix('p').and_then(code::read) {
+            return Ok(Id(PROJECT | number));
+        }
         let digits = text.trim().trim_start_matches(['m', 'M']);
         digits.parse().map(Id).map_err(|_| {
-            crate::Error::Invalid(format!("\"{text}\" is not a memory id; ids look like m42"))
+            crate::Error::Invalid(format!(
+                "\"{text}\" is not a memory id; ids look like m42, or p7f3qkd in a project's graph"
+            ))
         })
     }
 }
@@ -108,6 +161,9 @@ pub struct Memory {
     pub uses: Vec<Use>,
     /// Earlier versions, oldest first.
     pub history: Vec<Version>,
+    /// What it says after corrections that were made on another branch, without
+    /// knowing of the one shown. Only a project's graph can have these.
+    pub apart: Vec<Version>,
     pub last_review: Option<Review>,
 }
 
@@ -291,6 +347,39 @@ impl Graph {
             .filter_map(|key| self.links.get(key))
     }
 
+    /// Counts one use of every link between two memories, making the plain one
+    /// if they have none.
+    pub fn use_together(&mut self, a: Id, b: Id, used: Use) {
+        let keys = self.touching.get(&a).into_iter().flatten();
+        let keys: Vec<LinkKey> = keys
+            .filter(|key| key.from == b || key.to == b)
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            let key = LinkKey::together(a, b);
+            for id in [a, b] {
+                self.touching.entry(id).or_default().insert(key.clone());
+            }
+            let LinkKey { from, to, relation } = key.clone();
+            let uses = vec![used];
+            self.links.insert(
+                key,
+                Link {
+                    from,
+                    to,
+                    relation,
+                    uses,
+                },
+            );
+            return;
+        }
+        for key in keys {
+            if let Some(link) = self.links.get_mut(&key) {
+                link.uses.push(used.clone());
+            }
+        }
+    }
+
     fn remove_link(&mut self, key: &LinkKey) -> Option<Link> {
         for id in [key.from, key.to] {
             if let Some(keys) = self.touching.get_mut(&id) {
@@ -345,6 +434,7 @@ impl Graph {
                         pinned,
                         uses,
                         history: vec![],
+                        apart: vec![],
                         last_review: None,
                     },
                 );

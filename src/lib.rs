@@ -13,6 +13,7 @@ mod meaning;
 #[cfg(feature = "meaning")]
 pub mod minilm;
 mod model;
+pub mod project;
 pub mod render;
 mod search;
 #[cfg(feature = "server")]
@@ -25,6 +26,6 @@ pub use error::{Error, Result};
 pub use meaning::Model;
 pub use model::{Id, Label, Link, Memory, Review, Tally, Use, Version};
 pub use store::{
-    Backup, Correction, Hit, Neighbour, NewMemory, Opened, Saved, Start, Stats, Store, Tier, Via,
-    Weighed, WeighedLink,
+    Backup, Correction, Hit, Neighbour, NewMemory, Opened, ProjectStats, Saved, Start, Stats,
+    Store, Tidied, Tier, Via, Weighed, WeighedLink,
 };

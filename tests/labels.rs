@@ -160,7 +160,7 @@ fn a_label_covers_one_action_and_lasts_in_the_file() {
     // Latest first. The one whose save was refused isn't there.
     assert_eq!(names.len(), 3);
     assert_eq!(names[2], "Duet, pottery channel");
-    let text = render::callers(&callers);
+    let text = render::callers(&callers, false);
     for part in [
         "- Claude Code on the desktop (model-a): 2 saved, 0 corrected, 1 reviewed, 0 linked, 0 opened; last on 2024-10-06\n",
         "- Duet, pottery channel: 0 saved, 1 corrected, 0 reviewed, 1 linked, 0 opened; last on 2024-10-05\n",

@@ -47,7 +47,7 @@ pub struct Tail {
 }
 
 /// Released when dropped.
-pub struct Lock(#[allow(dead_code)] File);
+pub struct Lock(#[allow(dead_code)] pub(crate) File);
 
 impl Log {
     /// Makes the folder and an empty log if there isn't one yet.
@@ -173,7 +173,12 @@ impl Log {
     }
 
     fn replace(&self, bytes: &[u8]) -> Result<()> {
-        write_whole(&self.dir.join("memory.log.new"), &self.path(), bytes)
+        write_whole(
+            private(),
+            &self.dir.join("memory.log.new"),
+            &self.path(),
+            bytes,
+        )
     }
 
     /// Copies the log to a new file. The caller holds a lock and has read up to `end`.
@@ -185,7 +190,7 @@ impl Log {
         File::open(self.path())?.take(end).read_to_end(&mut bytes)?;
         let mut partial = target.as_os_str().to_owned();
         partial.push(".partial");
-        write_whole(Path::new(&partial), target, &bytes)
+        write_whole(private(), Path::new(&partial), target, &bytes)
     }
 
     /// Starts a log from a copy, after checking every line of it.
@@ -212,8 +217,13 @@ impl Log {
 }
 
 /// Writes to `partial`, syncs it, then renames it to `target`.
-fn write_whole(partial: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = private()
+pub(crate) fn write_whole(
+    mut options: OpenOptions,
+    partial: &Path,
+    target: &Path,
+    bytes: &[u8],
+) -> Result<()> {
+    let mut file = options
         .write(true)
         .create(true)
         .truncate(true)
@@ -233,7 +243,7 @@ fn write_whole(partial: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Memories are private, so only their owner can read the files.
-fn private() -> OpenOptions {
+pub(crate) fn private() -> OpenOptions {
     #[allow(unused_mut)]
     let mut options = OpenOptions::new();
     #[cfg(unix)]
@@ -241,7 +251,7 @@ fn private() -> OpenOptions {
     options
 }
 
-fn private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> Result<()> {
     #[allow(unused_mut)]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
