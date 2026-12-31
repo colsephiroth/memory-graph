@@ -259,7 +259,7 @@ By the automatic tests, on Linux:
 - **Strength, fading and tiers,** with the clock moved by hand.
 - **Sudden stops:** a write cut off at every byte, the server killed 20 times while it saves, and 8 processes writing at once.
 - **Restoring a backup** into an empty folder.
-- **Project graphs,** in real git repositories: both branches saving, correcting, opening, forgetting and tidying, merged both ways round, and also rebased and cherry-picked. A clone has the same strengths, and 8 processes can write at once.
+- **Project graphs,** in real git repositories: both branches saving, correcting, opening, forgetting and tidying, merged both ways round, and also rebased and cherry-picked. Random changes on three branches give the same graph in any order of merging. A clone has the same strengths, and 8 processes can write at once.
 - **Labels:** they change no strength, tier or search result, and a file written by version 0.1.0 still opens.
 - **The web server's sign-in check,** with 17 kinds of wrong sign-in, such as expired, forged, and signed in as somebody else.
 
