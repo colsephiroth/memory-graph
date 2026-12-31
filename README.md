@@ -291,7 +291,7 @@ Not tested:
 
 - **The hooks in daily use.** Claude Code connects to the program, but the settings above haven't been tried in a signed-in session.
 - **Project graphs in daily use.** Nobody has worked with one yet. GitHub's own merge button, git worktrees made by Claude Code, and whether Claude puts each fact in the right graph are untried.
-- **Queries as Claude writes them.** The ones in the tests were made up for the tests.
+- **Queries in real use.** In one trial, a Claude that saw only the tool's description wrote 25 of them. 22 ran as they were, and the other 3 were told what to write instead.
 - **Whether every Claude labels its work** without being reminded.
 - **Search by meaning** with the real model. How well it finds things is unknown.
 - **Restoring a backup** on a running web server.

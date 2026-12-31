@@ -73,7 +73,8 @@ Clauses: MATCH, WHERE, RETURN, DISTINCT, ORDER BY, SKIP, LIMIT. Paths up to 6 li
 -[:DEPENDS_ON*1..3]->. EXISTS and NOT (m)-->() work. count and collect group by the other columns.
 Every node is a memory: id, summary, body (only in WHERE), source, keywords (a list), tier ('hot', \
 'warm', 'cold'), strength, opens, pinned, unsettled, by, model, and the dates learned, saved, \
-corrected, reviewed and opened, the last three null if it never was.
+corrected, reviewed and opened, the last three null if it never was. `by` and source are free text, \
+so look in them with CONTAINS.
 A link's type is its relation: \"depends on\" is DEPENDS_ON. A link has relation, strength, uses, made \
 and by. Links that only come from being opened together are left out unless named: [:OPENED_WITH].
 Examples:

@@ -302,8 +302,8 @@ fn instead(word: &str) -> Option<&'static str> {
              with WHERE NOT (a)-[:DEPENDS_ON]->()"
         }
         "WITH" => {
-            "WITH isn't supported; count and collect in RETURN already group by the other columns, \
-             and what that can't do takes a second query"
+            "WITH isn't supported; RETURN a, count(b) AS n already groups by a, and ORDER BY n DESC \
+             puts the ones you want first"
         }
         "UNWIND" => "UNWIND isn't supported; use WHERE x IN ['a', 'b']",
         "UNION" => "UNION isn't supported; join the conditions with OR, or run a second query",
