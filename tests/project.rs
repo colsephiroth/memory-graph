@@ -548,6 +548,87 @@ fn branches_that_both_tidy_count_nothing_twice() {
     assert_eq!(uses, 20 + 20 * 3 * 4 + 1);
 }
 
+/// splitmix64
+fn random(state: &mut u64, below: usize) -> usize {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) % below as u64) as usize
+}
+
+/// Three branches do all sorts of things, starting from the same place. Merged
+/// in any order, they give the same graph, and nothing goes missing.
+#[test]
+fn the_order_of_merges_never_matters() {
+    for seed in 0..12 {
+        let mut state = seed;
+        let mut r = Repo::new();
+        let base: Vec<Id> = (0..6).map(|n| r.save(&format!("Fact {n}"))).collect();
+        long_use(&r, &base, 100);
+        r.clock.advance(150 * DAY);
+        r.commit();
+        let mut saved = base.len();
+        let mut forgotten = BTreeSet::new();
+        for branch in ["a", "b", "c"] {
+            r.git(&["checkout", "-q", "-b", branch, "main"]);
+            r.clock.advance(HOUR);
+            let mut ids = base.clone();
+            for step in 0..12 {
+                r.clock.advance(HOUR / 4);
+                let mut any = || random(&mut state, 1000);
+                let (what, one, other) = (any() % 10, any() % ids.len(), any() % ids.len());
+                let (one, other) = (ids[one], ids[other]);
+                let session = format!("{branch} {}", any() % 3);
+                // One may be forgotten by now, and a link may exist already.
+                let _ = match what {
+                    0 | 1 => {
+                        ids.push(r.save(&format!("Fact {branch} {step}")));
+                        saved += 1;
+                        Ok(())
+                    }
+                    2 => r
+                        .store
+                        .correct(one, reword(&format!("{branch} {step}")))
+                        .map(drop),
+                    3 => r.store.link(one, "needs", other),
+                    4 => r.store.unlink(one, "needs", other),
+                    5 => r.store.review(one, "a look"),
+                    6 if step > 8 => r.store.tidy().map(drop),
+                    6 if step == 7 && r.store.forget(one).is_ok() => {
+                        forgotten.insert(one);
+                        Ok(())
+                    }
+                    _ => r.store.open(one, Some(&session), Some(other)).map(drop),
+                };
+            }
+            r.commit();
+        }
+        let mut views = Vec::new();
+        for order in [["a", "b", "c"], ["c", "a", "b"], ["b", "c", "a"]] {
+            r.git(&["checkout", "-q", "-B", "merged", order[0]]);
+            for next in &order[1..] {
+                r.git(&["merge", "-q", next, "-m", "merge"]);
+                // A write in between puts the lines back in order.
+                r.save(&format!("Between {next}"));
+                r.commit();
+            }
+            let mut merged = view(&mut r.store);
+            merged
+                .memories
+                .retain(|(m, _)| !m.summary.starts_with("Between"));
+            views.push(merged);
+        }
+        assert_eq!(
+            views[0].memories.len(),
+            saved - forgotten.len(),
+            "seed {seed}"
+        );
+        assert_eq!(views[0], views[1], "seed {seed}");
+        assert_eq!(views[0], views[2], "seed {seed}");
+    }
+}
+
 #[test]
 fn losing_the_record_of_use_costs_only_strength() {
     let mut r = Repo::new();
